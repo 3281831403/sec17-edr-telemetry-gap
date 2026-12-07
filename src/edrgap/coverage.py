@@ -111,8 +111,7 @@ def ingest(bundle):
             _fail()
         agent_id = spec["agent"]
         if agent_id not in agents:
-            dropped += 1
-            continue
+            _fail()
         seq = spec["seq"]
         ts = spec["ts"]
         kind = spec["kind"]
@@ -124,8 +123,7 @@ def ingest(bundle):
         if kind not in KINDS:
             _fail()
         if kind not in agents[agent_id]["sensors"]:
-            dropped += 1
-            continue
+            _fail()
         if not isinstance(offset, int) or isinstance(offset, bool) or not -720 <= offset <= 840:
             _fail()
         events.append(
@@ -158,7 +156,7 @@ def normalize(ingested):
     seen = set()
     kept = []
     duplicates = 0
-    for event in reversed(ingested["events"]):
+    for event in ingested["events"]:
         key = (event["agent"], event["seq"])
         if key in seen:
             duplicates += 1
@@ -168,7 +166,7 @@ def normalize(ingested):
             {
                 "agent": event["agent"],
                 "seq": event["seq"],
-                "utc": event["ts"] + event["offset"] * 60,
+                "utc": event["ts"] - event["offset"] * 60,
                 "kind": event["kind"],
             }
         )
@@ -190,7 +188,7 @@ def _merge(intervals):
     merged = []
     for start, end in sorted(intervals):
         if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], end)
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
             merged.append((start, end))
     return merged
@@ -205,11 +203,9 @@ def merge(normalized):
     for kind in normalized["kinds"]:
         spans = []
         for agent in normalized["agents"].values():
-            if not agent["sensors"]:
-                sensors = list(KINDS)
-            if kind not in agent["sensors"]:
+            if not agent["sensors"] or kind not in agent["sensors"]:
                 continue
-            start = window["start"]
+            start = max(window["start"], agent["online"])
             end = min(agent["heartbeat"], window["end"])
             if start < end:
                 spans.append((start, end))
@@ -229,8 +225,6 @@ def merge(normalized):
 
 
 def _gaps(intervals, window):
-    if not intervals:
-        return []
     gaps = []
     cursor = window["start"]
     for start, end in intervals:
@@ -240,7 +234,7 @@ def _gaps(intervals, window):
             cursor = end
     if cursor < window["end"]:
         gaps.append((cursor, window["end"]))
-    return [(start, end) for start, end in gaps if end - start > window["min_gap"]]
+    return [(start, end) for start, end in gaps if end - start >= window["min_gap"]]
 
 
 def detect(merged):
@@ -254,7 +248,7 @@ def detect(merged):
         found = _gaps(merged["intervals"][kind], window)
         gaps[kind] = found
         for start, end in found:
-            total += end - start + 1
+            total += end - start
     return {
         "state": "detected",
         "stage": "detect",
